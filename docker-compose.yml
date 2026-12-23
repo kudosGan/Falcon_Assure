@@ -1,0 +1,72 @@
+name: falcon-python
+
+x-api: &api
+  build: ./backend
+  environment:
+    DB_HOST: db
+    OWNER_DB_PASSWORD: ${OWNER_DB_PASSWORD:?set in .env}
+    APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set in .env}
+    DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-multi}
+    DEMO_MODE: ${DEMO_MODE:-false}
+    APP_ORIGIN: ${APP_ORIGIN:-http://localhost:5173}
+    ACADEMY_URL: ${ACADEMY_URL:-http://localhost:4321}
+    COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    AI_MODEL: ${AI_MODEL:-claude-sonnet-5-6}
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+    OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1}
+    STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+    STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+    STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+    REDIS_URL: redis://redis:6379/0
+    SMTP_HOST: mailpit
+    UPLOAD_DIR: /srv/uploads
+  volumes: [uploads:/srv/uploads]
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: falcon_owner
+      POSTGRES_PASSWORD: ${OWNER_DB_PASSWORD:?set in .env}
+      POSTGRES_DB: falcon
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "falcon_owner", "-d", "falcon"]
+      interval: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["127.0.0.1:8025:8025"]
+  setup:
+    <<: *api
+    command: sh -c "alembic upgrade head && python -m app.catalog && if [ \"$$DEMO_MODE\" = true ]; then python -m app.seed; fi"
+    depends_on:
+      db: { condition: service_healthy }
+  api:
+    <<: *api
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 10s
+      retries: 10
+  worker:
+    <<: *api
+    command: python -m app.worker
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+  web:
+    build: ./frontend
+    ports: ["127.0.0.1:5173:8080"]
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  dbdata:
+  uploads:
